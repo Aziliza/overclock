@@ -80,6 +80,8 @@ export const ForgeShop: React.FC<ForgeShopProps> = ({
   onNextWave,
 }) => {
   const [selectedUid, setSelectedUid] = useState<string>(swords[0]?.uid || '');
+  const [mobileTab, setMobileTab] = useState<'market' | 'forge'>('market');
+  const [spExpanded, setSpExpanded] = useState<boolean>(false);
   const [armed, setArmed] = useState<Set<CatalystId>>(() => new Set());
   const [feedback, setFeedback] = useState<{ text: string; tone: 'neutral' | 'good' | 'milestone' | 'danger' }>({
     text: '选一把武器开始注入！每 +5 级属性与视觉跃迁，每 +10 级解锁机制质变！',
@@ -217,47 +219,52 @@ export const ForgeShop: React.FC<ForgeShopProps> = ({
 
   const nextWaveNum = waveCleared + 1;
   const isNextBoss = nextWaveNum % 5 === 0;
+  const unsoldOffersCount = offers.filter((o) => !o.sold).length;
+  const showSpButtons = unspentSp > 0 || spExpanded;
 
   return (
     <div className="shop-screen">
       {/* Top Bar */}
       <div className="shop-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div className="shop-topbar-info">
           <span
+            className="shop-title-text"
             style={{
               fontFamily: 'var(--font-serif)',
-              fontSize: 18,
               fontWeight: 900,
               color: mode === 'endless' ? '#f056ff' : 'var(--cyan)',
             }}
           >
             {mode === 'endless' ? `∞ 无限黑市 // WAVE ${waveCleared} CLEARED` : `黑市锻造站 // WAVE 0${waveCleared} CLEARED`}
           </span>
-          <span
-            className="hud-chip"
-            style={{ color: 'var(--gold)', fontSize: 16, borderColor: 'rgba(255,225,105,0.5)' }}
-          >
-            €$ {gold}
-          </span>
-          <span
-            className="hud-chip"
-            style={{
-              color: unspentSp > 0 ? '#061414' : 'var(--text-dim)',
-              background: unspentSp > 0 ? 'var(--cyan)' : undefined,
-              fontSize: 13,
-            }}
-          >
-            ⚡ 可分配 SP：{unspentSp}
-          </span>
+          <div className="shop-topbar-chips">
+            <span
+              className="hud-chip"
+              style={{ color: 'var(--gold)', fontSize: 15, borderColor: 'rgba(255,225,105,0.5)' }}
+            >
+              €$ {gold}
+            </span>
+            <span
+              className="hud-chip"
+              style={{
+                color: unspentSp > 0 ? '#061414' : 'var(--text-dim)',
+                background: unspentSp > 0 ? 'var(--cyan)' : undefined,
+                fontSize: 12.5,
+              }}
+            >
+              ⚡ SP：{unspentSp}
+            </span>
+          </div>
           {freeDropNotice && (
-            <span style={{ fontSize: 12, color: 'var(--gold)', fontWeight: 700 }}>{freeDropNotice}</span>
+            <span className="shop-drop-notice" style={{ fontSize: 12, color: 'var(--gold)', fontWeight: 700 }}>
+              {freeDropNotice}
+            </span>
           )}
         </div>
 
         <button
           type="button"
-          className={`btn ${isNextBoss ? 'btn-flame' : 'btn-primary'}`}
-          style={{ fontSize: 15, padding: '9px 22px' }}
+          className={`btn shop-next-btn ${isNextBoss ? 'btn-flame' : 'btn-primary'}`}
           onClick={onNextWave}
         >
           {isNextBoss
@@ -267,9 +274,21 @@ export const ForgeShop: React.FC<ForgeShopProps> = ({
       </div>
 
       {/* Wave-End SP Allocation Bar */}
-      <div className={`sp-strip ${unspentSp > 0 ? 'sp-active' : ''}`}>
-        <div style={{ fontSize: 12, fontWeight: 800, color: unspentSp > 0 ? 'var(--cyan)' : 'var(--text-dim)', whiteSpace: 'nowrap' }}>
-          {unspentSp > 0 ? `⚡ 分配点数 (剩 ${unspentSp} SP)` : '本局属性加点'}
+      <div className={`sp-strip ${unspentSp > 0 ? 'sp-active' : ''} ${showSpButtons ? 'sp-open' : 'sp-collapsed'}`}>
+        <div
+          className="sp-strip-header"
+          onClick={() => {
+            if (unspentSp <= 0) setSpExpanded((v) => !v);
+          }}
+        >
+          <span style={{ fontSize: 12, fontWeight: 800, color: unspentSp > 0 ? 'var(--cyan)' : 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+            {unspentSp > 0 ? `⚡ 分配点数 (剩 ${unspentSp} SP)` : '本局属性加点'}
+          </span>
+          {unspentSp <= 0 && (
+            <span className="sp-collapse-hint">
+              {spExpanded ? '收起 ▲' : '查看已加点 ▼'}
+            </span>
+          )}
         </div>
         <div className="sp-buttons-row">
           {SP_STAT_DEFS.map((st) => {
@@ -294,10 +313,35 @@ export const ForgeShop: React.FC<ForgeShopProps> = ({
         </div>
       </div>
 
+      {/* Mobile Tab Switcher (hidden on desktop > 900px) */}
+      <div className="shop-mobile-tabs" role="tablist" aria-label="黑市与强化切换">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'market'}
+          className={`shop-mobile-tab ${mobileTab === 'market' ? 'active' : ''}`}
+          onClick={() => setMobileTab('market')}
+        >
+          <span>🛒 黑市购买</span>
+          <span className="shop-tab-badge">{unsoldOffersCount}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'forge'}
+          className={`shop-mobile-tab ${mobileTab === 'forge' ? 'active' : ''}`}
+          onClick={() => setMobileTab('forge')}
+        >
+          <span>⚒ 武装强化</span>
+          <span className="shop-tab-badge">{swords.length}/{MAX_WEAPONS}</span>
+          {readyFusions.length > 0 && <span className="shop-tab-fusion-dot">✦融合</span>}
+        </button>
+      </div>
+
       {/* Main 3 Columns */}
-      <div className="shop-main-grid">
+      <div className={`shop-main-grid mobile-tab-${mobileTab}`}>
         {/* Col 1: 3 Weapon Slots + Mythic Fusion */}
-        <div className="shop-col">
+        <div className="shop-col shop-col-forge">
           <div className="panel-title">
             <span style={{ color: 'var(--cyan)' }}>⚔ 已挂载武装（{swords.length}/{MAX_WEAPONS}）</span>
             <span style={{ fontSize: 11.5, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
@@ -421,7 +465,7 @@ export const ForgeShop: React.FC<ForgeShopProps> = ({
         </div>
 
         {/* Col 2: SWORD MASTER 4-OUTCOME ENHANCEMENT FORGE */}
-        <div className="shop-col">
+        <div className="shop-col shop-col-forge">
           <div className="panel-title">
             <span style={{ color: 'var(--flame)' }}>⚒ 武器注入炉 // FORGE MASTER</span>
             <span style={{ fontSize: 11.5, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
@@ -547,7 +591,7 @@ export const ForgeShop: React.FC<ForgeShopProps> = ({
         </div>
 
         {/* Col 3: HIGH-DISTINCTION BLACK MARKET (3 Visually Separate Sections!) */}
-        <div className="shop-col">
+        <div className="shop-col shop-col-market">
           <div className="panel-title">
             <div>
               <span>夜之城黑市</span>

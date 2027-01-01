@@ -156,6 +156,7 @@ export const App: React.FC = () => {
   const [selectedStarter, setSelectedStarter] = useState<BaseWeaponId>('gilded');
   const [muted, setMuted] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [autoMode, setAutoMode] = useState<boolean>(false);
 
   // Run state
   const [wave, setWave] = useState<number>(1);
@@ -211,6 +212,14 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const toggleAutoMode = useCallback(() => {
+    setAutoMode((prev) => {
+      const next = !prev;
+      engineRef.current?.setAutoMode(next);
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     if (phase !== 'combat') {
       setIsPaused(false);
@@ -220,11 +229,14 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         togglePause();
+      } else if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        toggleAutoMode();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, togglePause]);
+  }, [phase, togglePause, toggleAutoMode]);
 
   const handleUpgradeTalent = useCallback((id: TalentId) => {
     const def = TALENT_DEFS.find((t) => t.id === id);
@@ -618,8 +630,10 @@ export const App: React.FC = () => {
           hud={hud}
           swords={swords}
           isPaused={isPaused}
+          autoMode={autoMode}
           muted={muted}
           onTogglePause={togglePause}
+          onToggleAutoMode={toggleAutoMode}
           onToggleMute={toggleMute}
           onRestartRun={startNewRun}
           onExitToTitle={handleExitToTitle}

@@ -203,6 +203,11 @@ export class CombatEngine {
   private rafId = 0;
   private running = false;
   private paused = false;
+  private autoMode = false;
+  private autoDirX = 0;
+  private autoDirY = 0;
+  private autoStrafeSign = 1;
+  private autoStrafeTimer = 2.5;
   private lastTime = 0;
   private hudTimer = 0;
   private fpsAccum = 0;
@@ -502,6 +507,14 @@ export class CombatEngine {
     }
   }
 
+  public setAutoMode(enabled: boolean): void {
+    this.autoMode = enabled;
+    if (!enabled) {
+      this.autoDirX = 0;
+      this.autoDirY = 0;
+    }
+  }
+
   public stop(): void {
     this.running = false;
     this.joyTouchId = null;
@@ -522,11 +535,15 @@ export class CombatEngine {
     }
 
     if (!this.paused) {
-      if (this.hitstopTimer > 0) {
-        this.hitstopTimer -= rawDt;
-        this.shakeTimer = Math.max(0, this.shakeTimer - rawDt);
-      } else {
-        this.update(rawDt);
+      const simSteps = this.autoMode ? 2 : 1;
+      for (let s = 0; s < simSteps; s++) {
+        if (!this.running || this.paused) break;
+        if (this.hitstopTimer > 0) {
+          this.hitstopTimer -= rawDt;
+          this.shakeTimer = Math.max(0, this.shakeTimer - rawDt);
+        } else {
+          this.update(rawDt);
+        }
       }
     }
     this.render();
@@ -790,8 +807,14 @@ export class CombatEngine {
       if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
       if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
 
-      // 3. PC Auto-Follow Mouse (no click needed!)
-      if (mx === 0 && my === 0 && this.mouseActive && !this.keyboardOverride) {
+      // 3. Auto-Pilot AI (when enabled and no manual WASD/joystick override)
+      if (mx === 0 && my === 0 && this.autoMode) {
+        const ai = this.computeAutoMove(dt);
+        mx = ai.mx;
+        my = ai.my;
+        throttle = ai.throttle;
+      } else if (mx === 0 && my === 0 && this.mouseActive && !this.keyboardOverride) {
+        // 4. PC Auto-Follow Mouse (no click needed!)
         const rect = this.canvas.getBoundingClientRect();
         const worldPtrX = this.camX - rect.width / 2 + (this.mouseScreenX - rect.left);
         const worldPtrY = this.camY - rect.height / 2 + (this.mouseScreenY - rect.top);
@@ -833,6 +856,269 @@ export class CombatEngine {
         });
       }
     }
+  }
+
+  private computeAutoMove(dt: number): { mx: number; my: number; throttle: number } {
+    const px = this.playerX;
+    const py = this.playerY;
+
+    this.autoStrafeTimer -= dt;
+    if (this.autoStrafeTimer <= 0) {
+      this.autoStrafeTimer = 2.6 + Math.random() * 1.8;
+      this.autoStrafeSign *= -1;
+    }
+
+    // Effective player speed for lookahead projections
+    let moveSpeed = 250 * (1 + this.mods.moveSpeedPct + this.meta.talents.speed * 0.06);
+    if (this.relicSet.has('storm_bell')) moveSpeed *= 1.12;
+    if (this.awakenedTimeLeft > 0) moveSpeed *= 1.24;
+
+    // Optimal engagement range based on equipped weapons
+    let minWeaponRange = 280;
+    for (const w of this.weapons) {
+      const r = SWORD_DEFS[w.instance.typeId].baseRange;
+      if (r < minWeaponRange) minWeaponRange = r;
+    }
+    const optimalRange = Math.max(135, Math.min(250, minWeaponRange * 0.74));
+
+    // Pre-scan global battlefield: nearest enemy, distant threat center, and urgency
+    let nearestEnemy: Enemy | null = null;
+    let nearestDist = Infinity;
+    let nearbyThreatCount = 0;
+
+    for (const e of this.enemies) {
+      const d = Math.hypot(e.x - px, e.y - py);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestEnemy = e;
+      }
+      if (d < 240) nearbyThreatCount++;
+    }
+
+    // Pre-scan ALL drops on the entire map (no short-range cutoff!)
+    const hpRatio = this.hp / Math.max(1, this.maxHp);
+    let bestDrop: DropItem | null = null;
+    let bestDropScore = 0;
+
+    for (const d of this.drops) {
+      if (d.magnetized && d.kind !== 'heal') continue;
+      const dist = Math.hypot(d.x - px, d.y - py);
+
+      // Value by kind (heal is top priority when injured; gold > xp)
+      let value = d.kind === 'heal' ? (hpRatio < 0.85 ? 520 : 80) : d.kind === 'gold' ? 140 : 75;
+
+      // Cluster bonus: reward drops near other drops so AI sweeps rich piles across the map
+      if (d.kind !== 'heal') {
+        let clusterBonus = 0;
+        for (const other of this.drops) {
+          if (other === d || other.magnetized) continue;
+          const od = Math.hypot(other.x - d.x, other.y - d.y);
+          if (od < 160) clusterBonus += other.kind === 'gold' ? 28 : 14;
+          if (clusterBonus >= 120) break;
+        }
+        value += clusterBonus;
+      }
+
+      // Danger penalty around the drop
+      let dropDanger = 1;
+      for (const e of this.enemies) {
+        const ed = Math.hypot(e.x - d.x, e.y - d.y);
+        if (ed < e.radius + 95) {
+          dropDanger += e.kind === 'boss' || e.kind === 'elite' ? 3.2 : 1.8;
+        }
+      }
+
+      // Gentle distance decay so distant high-value drops / heals are still considered
+      const score = value / ((dist + 180) * dropDanger);
+      if (score > bestDropScore) {
+        bestDropScore = score;
+        bestDrop = d;
+      }
+    }
+
+    // Evaluate 24 candidate directions with Near (0.22s), Mid (0.6s), and Far (1.25s) lookahead
+    const NUM_DIRS = 24;
+    const lookNear = Math.min(85, moveSpeed * 0.24);
+    const lookMid = Math.min(210, moveSpeed * 0.62);
+    const lookFar = Math.min(410, moveSpeed * 1.25);
+
+    const hasPrev = Math.hypot(this.autoDirX, this.autoDirY) > 0.1;
+    let bestScore = -Infinity;
+    let bestDx = 0;
+    let bestDy = 0;
+
+    for (let i = 0; i < NUM_DIRS; i++) {
+      const angle = (i / NUM_DIRS) * Math.PI * 2;
+      const dx = Math.cos(angle);
+      const dy = Math.sin(angle);
+
+      const nearX = Math.max(46, Math.min(WORLD_W - 46, px + dx * lookNear));
+      const nearY = Math.max(46, Math.min(WORLD_H - 46, py + dy * lookNear));
+      const midX = Math.max(46, Math.min(WORLD_W - 46, px + dx * lookMid));
+      const midY = Math.max(46, Math.min(WORLD_H - 46, py + dy * lookMid));
+      const farX = Math.max(46, Math.min(WORLD_W - 46, px + dx * lookFar));
+      const farY = Math.max(46, Math.min(WORLD_H - 46, py + dy * lookFar));
+
+      let score = 0;
+
+      // A. Arena wall & corner avoidance (proactive at mid & far range!)
+      const edgeNear = Math.min(nearX - 46, WORLD_W - 46 - nearX, nearY - 46, WORLD_H - 46 - nearY);
+      const edgeMid = Math.min(midX - 46, WORLD_W - 46 - midX, midY - 46, WORLD_H - 46 - midY);
+      const edgeFar = Math.min(farX - 46, WORLD_W - 46 - farX, farY - 46, WORLD_H - 46 - farY);
+      if (edgeNear < 90) score -= ((90 - edgeNear) / 90) * 140;
+      if (edgeMid < 150) score -= ((150 - edgeMid) / 150) * 65;
+      if (edgeFar < 180) score -= ((180 - edgeFar) / 180) * 30;
+      // Extra corner penalty when both X and Y are close to walls
+      const xEdge = Math.min(midX - 46, WORLD_W - 46 - midX);
+      const yEdge = Math.min(midY - 46, WORLD_H - 46 - midY);
+      if (xEdge < 200 && yEdge < 200) {
+        score -= ((200 - xEdge) / 200) * ((200 - yEdge) / 200) * 85;
+      }
+
+      // B. Enemy projectile avoidance (near + mid trajectory check)
+      for (const p of this.projectiles) {
+        const pDist = Math.hypot(p.x - px, p.y - py);
+        if (pDist > 420) continue;
+        const pEndX = p.x + p.vx * 0.75;
+        const pEndY = p.y + p.vy * 0.75;
+        const dNear = distPointToSegment(nearX, nearY, p.x, p.y, pEndX, pEndY);
+        const dMid = distPointToSegment(midX, midY, p.x, p.y, pEndX, pEndY);
+        const safeP = p.radius + 54;
+        if (dNear < safeP) {
+          score -= Math.pow((safeP - dNear) / safeP, 1.4) * 320;
+        }
+        if (dMid < safeP * 0.9) {
+          score -= ((safeP * 0.9 - dMid) / (safeP * 0.9)) * 95;
+        }
+      }
+
+      // C. Multi-range enemy threat evaluation (Near contact + Mid crowd + Far horde density!)
+      for (const e of this.enemies) {
+        const isHeavy = e.kind === 'boss' || e.kind === 'elite';
+
+        // Boss/Elite ring telegraph
+        if (e.aiState === 'windup_ring') {
+          const safeR = e.telegraphRadius + 58;
+          const rNear = Math.hypot(nearX - e.telegraphX, nearY - e.telegraphY);
+          const rMid = Math.hypot(midX - e.telegraphX, midY - e.telegraphY);
+          if (rNear < safeR) score -= ((safeR - rNear) / safeR) * 380;
+          if (rMid < safeR) score -= ((safeR - rMid) / safeR) * 140;
+        }
+
+        // Boss dash corridor
+        if (e.aiState === 'windup_dash' || e.aiState === 'dashing') {
+          const dEndX = e.x + Math.cos(e.aimAngle) * 380;
+          const dEndY = e.y + Math.sin(e.aimAngle) * 380;
+          const safeDash = e.radius + 68;
+          const lNear = distPointToSegment(nearX, nearY, e.x, e.y, dEndX, dEndY);
+          const lMid = distPointToSegment(midX, midY, e.x, e.y, dEndX, dEndY);
+          if (lNear < safeDash) score -= ((safeDash - lNear) / safeDash) * 360;
+          if (lMid < safeDash) score -= ((safeDash - lMid) / safeDash) * 130;
+        }
+
+        // Near-term collision avoidance (predict enemy 0.2s ahead)
+        const exNear = e.x + e.vx * 0.2;
+        const eyNear = e.y + e.vy * 0.2;
+        const distNear = Math.hypot(nearX - exNear, nearY - eyNear);
+        const safeNear = e.radius + (isHeavy ? 135 : 88);
+        if (distNear < safeNear) {
+          score -= Math.pow((safeNear - distNear) / safeNear, 1.6) * (isHeavy ? 280 : 175);
+        }
+
+        // Mid-range encirclement avoidance (predict enemy 0.55s ahead)
+        const exMid = e.x + e.vx * 0.55;
+        const eyMid = e.y + e.vy * 0.55;
+        const distMid = Math.hypot(midX - exMid, midY - eyMid);
+        const safeMid = e.radius + (isHeavy ? 200 : 145);
+        if (distMid < safeMid) {
+          score -= ((safeMid - distMid) / safeMid) * (isHeavy ? 65 : 32);
+        }
+
+        // Far-range horde density awareness (avoid steering into dense distant swarms up to 680px away!)
+        const exFar = e.x + e.vx * 1.0;
+        const eyFar = e.y + e.vy * 1.0;
+        const distFar = Math.hypot(farX - exFar, farY - eyFar);
+        if (distFar < 260) {
+          score -= ((260 - distFar) / 260) * (isHeavy ? 26 : 12);
+        }
+      }
+
+      // D. Full-map drop pickup attraction (heals, gold, XP clusters at any distance)
+      if (bestDrop && bestDropScore > 0.04) {
+        const ddx = bestDrop.x - px;
+        const ddy = bestDrop.y - py;
+        const ddist = Math.hypot(ddx, ddy) || 1;
+        const align = (dx * ddx + dy * ddy) / ddist;
+        const dropWeight =
+          bestDrop.kind === 'heal' && hpRatio < 0.85
+            ? 95
+            : bestDrop.kind === 'gold'
+              ? 46
+              : 32;
+        score += align * dropWeight;
+      }
+
+      // E. Global enemy chase & optimal-range orbital kiting
+      const target = nearestEnemy || this.bossRef;
+      if (target) {
+        const tdx = target.x - px;
+        const tdy = target.y - py;
+        const tdist = Math.hypot(tdx, tdy) || 1;
+        const tnx = tdx / tdist;
+        const tny = tdy / tdist;
+        const towardTarget = dx * tnx + dy * tny;
+
+        if (tdist > optimalRange + 35) {
+          // Enemy is far: strongly chase toward target across the map so weapons stay engaged!
+          const urgency = Math.min(78, 38 + (tdist - optimalRange) * 0.09);
+          score += towardTarget * urgency;
+        } else {
+          // Within range: reward smooth orbital strafing around the horde
+          const tangX = -tny * this.autoStrafeSign;
+          const tangY = tnx * this.autoStrafeSign;
+          const strafeAlign = dx * tangX + dy * tangY;
+          score += strafeAlign * (nearbyThreatCount >= 4 ? 42 : 28);
+          // Slight bias to stay near optimalRange
+          if (tdist > optimalRange) {
+            score += towardTarget * 14;
+          }
+        }
+      } else {
+        // No enemies yet: drift smoothly toward arena center
+        const cx = WORLD_W / 2 - px;
+        const cy = WORLD_H / 2 - py;
+        const cdist = Math.hypot(cx, cy);
+        if (cdist > 140) {
+          score += ((dx * cx + dy * cy) / cdist) * 32;
+        }
+      }
+
+      // F. Momentum / hysteresis so AI commits smoothly without vibrating
+      if (hasPrev) {
+        score += (dx * this.autoDirX + dy * this.autoDirY) * 20;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+
+    // Smooth steering output
+    const blend = Math.min(1, dt * 10);
+    this.autoDirX += (bestDx - this.autoDirX) * blend;
+    this.autoDirY += (bestDy - this.autoDirY) * blend;
+
+    const outLen = Math.hypot(this.autoDirX, this.autoDirY);
+    if (outLen < 0.05) {
+      return { mx: bestDx, my: bestDy, throttle: 1 };
+    }
+    return {
+      mx: this.autoDirX / outLen,
+      my: this.autoDirY / outLen,
+      throttle: 1,
+    };
   }
 
   private updateWaveSpawner(dt: number): void {

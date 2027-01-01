@@ -6,8 +6,10 @@ interface CombatHudProps {
   hud: CombatHudSnapshot;
   swords: SwordInstance[];
   isPaused: boolean;
+  autoMode: boolean;
   muted: boolean;
   onTogglePause: () => void;
+  onToggleAutoMode: () => void;
   onToggleMute: () => void;
   onRestartRun: () => void;
   onExitToTitle: () => void;
@@ -17,8 +19,10 @@ export const CombatHud: React.FC<CombatHudProps> = ({
   hud,
   swords,
   isPaused,
+  autoMode,
   muted,
   onTogglePause,
+  onToggleAutoMode,
   onToggleMute,
   onRestartRun,
   onExitToTitle,
@@ -46,14 +50,16 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 }}
               />
               <div className="bar-label">
-                <span>✚ 护盾 HULL</span>
+                <span>
+                  ✚ 护盾<span className="hud-label-extra"> HULL</span>
+                </span>
                 <span>
                   {hud.hp} / {hud.maxHp}
                 </span>
               </div>
             </div>
 
-            <div className="bar-wrap" style={{ height: 18 }}>
+            <div className="bar-wrap hud-xp-bar" style={{ height: 18 }}>
               <div
                 className="bar-fill"
                 style={{
@@ -62,7 +68,10 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 }}
               />
               <div className="bar-label" style={{ fontSize: 11 }}>
-                <span>LV.{hud.level} SYNC</span>
+                <span>
+                  LV.{hud.level}
+                  <span className="hud-label-extra"> SYNC</span>
+                </span>
                 <span>
                   {hud.xp}/{hud.xpToNext}
                 </span>
@@ -144,14 +153,23 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 />
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 6, pointerEvents: 'auto' }}>
+            <div className="hud-action-row" style={{ display: 'flex', gap: 6, pointerEvents: 'auto', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className={`btn ${autoMode ? 'btn-auto-active' : ''}`}
+                style={{ padding: '5px 10px', fontSize: 11.5 }}
+                onClick={onToggleAutoMode}
+                title="开启自动模式：2倍速 + 自动躲避 + 自动追击 + 自动拾取（快捷键 Space）"
+              >
+                {autoMode ? '🤖 自动 2×' : '🤖 自动'}
+              </button>
               <button
                 type="button"
                 className="btn"
                 style={{ padding: '5px 10px', fontSize: 11.5 }}
                 onClick={onTogglePause}
               >
-                {isPaused ? '▶ 继续' : '⏸ 暂停 (ESC)'}
+                {isPaused ? '▶ 继续' : '⏸ 暂停'}
               </button>
               <button
                 type="button"
@@ -189,7 +207,9 @@ export const CombatHud: React.FC<CombatHudProps> = ({
             })}
           </div>
           <div className="controls-hint">
-            PC：自动跟随鼠标 / WASD · 手机：滑动轮盘 · ESC 暂停
+            {autoMode
+              ? '🤖 自动模式已开启（2× 倍速 · 自动走位/躲避/追击/拾取）· Space 关闭'
+              : 'PC：跟随鼠标 / WASD · Space 开启自动2× · 手机：滑动轮盘 · ESC 暂停'}
           </div>
         </div>
       </div>
@@ -220,6 +240,14 @@ export const CombatHud: React.FC<CombatHudProps> = ({
                 onClick={onTogglePause}
               >
                 ▶ 继续战斗 (ESC)
+              </button>
+              <button
+                type="button"
+                className={`btn ${autoMode ? 'btn-auto-active' : ''}`}
+                style={{ padding: '10px 20px', fontSize: 14 }}
+                onClick={onToggleAutoMode}
+              >
+                {autoMode ? '🤖 自动模式 2×：开启（点击关闭）' : '🤖 自动模式 2×：关闭（点击开启）'}
               </button>
               <button
                 type="button"
